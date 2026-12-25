@@ -21,29 +21,64 @@ jobs:
       NDK_VERSION: 27.2.12479018
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up .NET 8
-        uses: actions/setup-dotnet@v4
+        uses: actions/setup-dotnet@v6
         with:
           dotnet-version: '8.0.x'
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '17'
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-
+      # The windows-latest image already ships an Android SDK with cmdline-tools.
+      # We only locate sdkmanager (downloading command-line tools if it is missing)
+      # and install the exact packages the build scripts expect.
       - name: Install Android SDK packages
         shell: pwsh
         run: |
-          $accept = ((1..50 | ForEach-Object { 'y' }) -join "`n")
-          $accept | sdkmanager --licenses | Out-Null
-          sdkmanager --install "platforms;android-$env:ANDROID_API" "build-tools;$env:BUILD_TOOLS" "ndk;$env:NDK_VERSION" "platform-tools"
-          if ($LASTEXITCODE -ne 0) { throw 'sdkmanager failed' }
+          $ErrorActionPreference = 'Stop'
+          $sdkCandidates = @($env:ANDROID_HOME, $env:ANDROID_SDK_ROOT, 'C:\Android\android-sdk', 'C:\Android\Sdk', (Join-Path $env:LOCALAPPDATA 'Android\Sdk')) |
+            Where-Object { $_ -and (Test-Path $_) } | Select-Object -Unique
+          $sdk = $null
+          $sdkmanager = $null
+          foreach ($dir in $sdkCandidates) {
+            $sm = Get-ChildItem -Path $dir -Recurse -Filter 'sdkmanager.bat' -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($sm) { $sdk = (Resolve-Path $dir).Path; $sdkmanager = $sm.FullName; break }
+          }
+          if (-not $sdkmanager) {
+            $sdk = 'C:\Android\android-sdk'
+            $toolsRoot = Join-Path $sdk 'cmdline-tools'
+            New-Item -ItemType Directory -Force -Path $toolsRoot | Out-Null
+            $zip = Join-Path $env:RUNNER_TEMP 'commandlinetools-win.zip'
+            Write-Host 'sdkmanager not found on the runner, downloading Android command-line tools...'
+            & curl.exe -sSL -m 600 -o $zip 'https://dl.google.com/android/repository/commandlinetools-win-11076708_latest.zip'
+            if ($LASTEXITCODE -ne 0) { throw 'Failed to download Android command-line tools' }
+            $unpack = Join-Path $env:RUNNER_TEMP 'commandlinetools-unpack'
+            if (Test-Path $unpack) { Remove-Item -Recurse -Force $unpack }
+            Expand-Archive -Path $zip -DestinationPath $unpack -Force
+            $latest = Join-Path $toolsRoot 'latest'
+            if (Test-Path $latest) { Remove-Item -Recurse -Force $latest }
+            Move-Item (Join-Path $unpack 'cmdline-tools') $latest
+            $sdkmanager = Join-Path $latest 'bin\sdkmanager.bat'
+          }
+          Write-Host "Android SDK: $sdk"
+          Write-Host "sdkmanager:  $sdkmanager"
+          if (-not (Test-Path $sdkmanager)) { throw 'sdkmanager.bat not found' }
+          "ANDROID_HOME=$sdk" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          "ANDROID_SDK_ROOT=$sdk" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+
+          $licenses = Join-Path $env:RUNNER_TEMP 'android-licenses.txt'
+          [IO.File]::WriteAllText($licenses, ("y`r`n" * 60))
+          cmd /c "`"$sdkmanager`" --sdk_root=`"$sdk`" --licenses < `"$licenses`" > nul 2>&1"
+          & $sdkmanager --sdk_root="$sdk" --install "platforms;android-$env:ANDROID_API" "build-tools;$env:BUILD_TOOLS" "ndk;$env:NDK_VERSION" "platform-tools"
+          if ($LASTEXITCODE -ne 0) { throw 'sdkmanager failed to install Android SDK packages' }
+          if (-not (Test-Path (Join-Path $sdk "ndk\$env:NDK_VERSION\ndk-build.cmd"))) { throw "NDK $env:NDK_VERSION was not installed" }
+          if (-not (Test-Path (Join-Path $sdk "platforms\android-$env:ANDROID_API\android.jar"))) { throw "platforms;android-$env:ANDROID_API was not installed" }
+          if (-not (Test-Path (Join-Path $sdk "build-tools\$env:BUILD_TOOLS\aapt2.exe"))) { throw "build-tools;$env:BUILD_TOOLS was not installed" }
 
       - name: Resolve version
         shell: pwsh
@@ -97,7 +132,7 @@ jobs:
         run: ./scripts/package-release.ps1 -Version $env:VERSION
 
       - name: Upload artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: CableBridge-${{ env.VERSION }}
           if-no-files-found: error
@@ -107,7 +142,7 @@ jobs:
 
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           generate_release_notes: true
           files: |

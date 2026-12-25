@@ -1,29 +1,50 @@
 # CableBridge
 
+[![Build](https://github.com/Flicpix/CableBridge/actions/workflows/build.yml/badge.svg?branch=main)](https://github.com/Flicpix/CableBridge/actions/workflows/build.yml)
+[![Release](https://img.shields.io/github/v/release/Flicpix/CableBridge?sort=semver)](https://github.com/Flicpix/CableBridge/releases)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
 **Интернет с ПК на Android-телефон по обычному USB-кабелю.** Без Wi-Fi, без мобильных данных, без root и без установки драйверов. Аналог [Tetrd](https://tetrd.app/): на компьютере поднимается локальный SOCKS5-мост, на телефоне — VPN-туннель, а трафик между ними идёт через ADB reverse по кабелю.
 
-*CableBridge shares the PC's internet connection with an Android phone over a plain USB cable: a local SOCKS5 bridge on the PC, `adb reverse` over USB, and a `VpnService` + [hev-socks5-tunnel](https://github.com/heiher/hev-socks5-tunnel) on the phone. Windows client in C# (.NET 8 WinForms), Android app in plain Java, no Gradle, no root.*
+> *CableBridge shares the PC's internet connection with an Android phone over a plain USB cable: a local SOCKS5 bridge on the PC, `adb reverse` over USB, and a `VpnService` + [hev-socks5-tunnel](https://github.com/heiher/hev-socks5-tunnel) on the phone. Windows client in C# (.NET 8 WinForms), Android app in plain Java, no Gradle, no root.*
+
+## Содержание
+
+- [Возможности](#возможности)
+- [Скриншоты](#скриншоты)
+- [Как это работает](#как-это-работает)
+- [Требования](#требования)
+- [Быстрый старт](#быстрый-старт)
+- [Скачать готовые сборки](#скачать-готовые-сборки)
+- [Сборка из исходников](#сборка-из-исходников)
+- [CI и релизы](#ci-и-релизы)
+- [Структура репозитория](#структура-репозитория)
+- [Безопасность и ограничения](#безопасность-и-ограничения)
+- [Решение проблем](#решение-проблем)
+- [Лицензия](#лицензия)
+
+## Возможности
+
+- **Только USB.** Телефону не нужны Wi-Fi и мобильный интернет — их можно выключить.
+- **Без root.** Обычное приложение: `VpnService` и разрешение на отладку по USB.
+- **Весь трафик телефона** — TCP и UDP (DNS, QUIC), IPv4 и IPv6 — уходит через ПК.
+- **Понятный интерфейс на русском.** Статус связи с ПК и VPN, счётчики принятого и отправленного, скорость, крупная кнопка подключения.
+- **Windows-клиент.** Системный трей, автозапуск моста, запуск при входе в Windows, запуск свёрнутым, журнал событий. Один самодостаточный `CableBridge.exe` (~66 МБ, .NET ставить не нужно).
+- **Android-приложение.** Одно окно, никаких лишних разрешений, уведомление в шторке с кнопкой «Отключить», предварительная проверка связи с ПК с подсказкой, если мост ещё не запущен.
+- **Быстрая сборка.** APK собирается без Gradle за несколько секунд, Windows-клиент — одной командой `dotnet publish`.
+
+## Скриншоты
 
 | Windows-клиент | Android-приложение |
 |:---:|:---:|
 | <img src="docs/screenshots/pc.png" width="340" alt="CableBridge для Windows"> | <img src="docs/screenshots/android.png" width="250" alt="CableBridge для Android"> |
-
-## Возможности
-
-- **Только USB.** Телефону не нужны Wi-Fi и мобильный интернет — они могут быть выключены.
-- **Без root.** Обычное приложение: `VpnService` + разрешение на отладку по USB.
-- **Весь трафик телефона** — TCP и UDP (DNS, QUIC), IPv4 и IPv6 — уходит через ПК.
-- **Тёмный интерфейс на русском:** крупная кнопка подключения, статус связи с ПК и VPN, счётчики принятого/отправленного и скорость.
-- **Windows-клиент:** системный трей, автозапуск моста, запуск при входе в Windows, запуск свёрнутым, журнал событий, один самодостаточный `CableBridge.exe` (66 МБ, .NET ставить не нужно).
-- **Android:** одно окно, никаких лишних разрешений, уведомление в шторке с кнопкой «Отключить», предварительная проверка связи с ПК с понятной подсказкой, если мост не запущен.
-- **Быстрая сборка:** APK собирается без Gradle за несколько секунд, Windows-клиент — одной командой `dotnet publish`.
 
 ## Как это работает
 
 ```text
  Телефон                                                           ПК
 ┌──────────────────────────────┐                        ┌──────────────────────────────┐
-│ Приложения -> VpnService     │                        │  CableBridge.exe             │
+│ Приложения → VpnService      │                        │  CableBridge.exe             │
 │   hev-socks5-tunnel (TUN)    │                        │   Socks5Server               │
 │        │ SOCKS5               │                        │    127.0.0.1:38271           │
 │        ▼                     │   adb reverse          │        │                     │
@@ -33,7 +54,7 @@
                                                                   Интернет
 ```
 
-- **ПК** (`pc/CableBridge`): оконное приложение на C# / WinForms / .NET 8. Поднимает SOCKS5-сервер только на `127.0.0.1:38271` (порт выбран, чтобы не конфликтовать с v2rayN и другими прокси), следит за подключёнными Android-устройствами через ADB и поддерживает `adb reverse tcp:38271 tcp:38271`.
+- **ПК** (`pc/CableBridge`): приложение на C# / WinForms / .NET 8. Поднимает SOCKS5-сервер только на `127.0.0.1:38271` (порт выбран, чтобы не конфликтовать с v2rayN и другими прокси), следит за подключёнными Android-устройствами через ADB и поддерживает `adb reverse tcp:38271 tcp:38271`.
 - **Телефон** (`android/app`): `TunnelService` создаёт VPN-интерфейс (`10.10.0.2/24`, `fd00:1::2/64`, маршруты по умолчанию, DNS `1.1.1.1` / `8.8.8.8`, MTU 1500) и запускает нативный `hev-socks5-tunnel`, который превращает TUN-трафик в SOCKS5-запросы к `127.0.0.1:38271`. UDP передаётся внутри TCP (режим `udp: tcp`, команда SOCKS5 `CMD=5`), поэтому работают DNS и QUIC.
 - **Мост** — это `adb reverse`: порт `38271` на телефоне пробрасывается на `127.0.0.1:38271` компьютера. Соединения из интернета к ПК не принимаются, наружу уходит только трафик самого телефона.
 - **Статистика** берётся из `TProxyGetStats()` (`hev-socks5-tunnel`): «Принято» — скачано на телефон, «Отправлено» — отправлено с телефона.
@@ -47,22 +68,26 @@
 | Кабель | USB-кабель с передачей данных (не «только зарядка») |
 | На телефоне | Включённая «Отладка по USB» и подтверждённый запрос «Разрешить отладку по USB?» |
 
-## Скачать и запустить
+## Быстрый старт
 
-Готовые сборки прикрепляются к [Releases](../../releases):
-
-- `CableBridge-<версия>-win64.zip` — `CableBridge.exe`, `platform-tools\adb.exe`, `CableBridge-android.apk`, `README_RU.txt`;
-- `CableBridge-android.apk` — только APK, если Windows-клиент уже есть.
-
-Кратко (подробная инструкция — в [docs/README_RU.txt](docs/README_RU.txt)):
-
-1. Распакуйте архив на ПК и запустите `CableBridge.exe` — мост стартует автоматически.
+1. Распакуйте релизный архив на ПК и запустите `CableBridge.exe` — мост стартует автоматически.
 2. Установите `CableBridge-android.apk` на телефон.
 3. Подключите телефон кабелем и подтвердите на телефоне запрос «Разрешить отладку по USB?».
 4. Дождитесь на ПК статуса «Подключено» (появится модель телефона).
 5. Откройте CableBridge на телефоне, нажмите «Подключить» и разрешите создание VPN-подключения.
 
-> Закройте Tetrd, PdaNet, Vysor и другие программы, которые работают с телефоном через ADB: одновременно с ними CableBridge работать не сможет.
+Подробная инструкция для пользователя — в [docs/README_RU.txt](docs/README_RU.txt) (этот же файл входит в релизный архив как `README_RU.txt`).
+
+> **Важно:** закройте Tetrd, PdaNet, Vysor и другие программы, которые работают с телефоном через ADB: одновременно с ними CableBridge работать не сможет.
+
+## Скачать готовые сборки
+
+Готовые файлы прикреплены к разделу **[Releases](../../releases)**:
+
+| Файл | Что внутри |
+|---|---|
+| `CableBridge-<версия>-win64.zip` | `CableBridge.exe`, `platform-tools\adb.exe`, `CableBridge-android.apk`, `README_RU.txt` |
+| `CableBridge-android.apk` | только APK — если Windows-клиент уже скачан |
 
 ## Сборка из исходников
 
@@ -70,15 +95,15 @@
 
 - [.NET SDK 8](https://dotnet.microsoft.com/download/dotnet/8.0);
 - JDK 17 (например, Temurin или Microsoft Build of OpenJDK);
-- Android SDK: `platforms;android-34`, `build-tools;34.0.0`, `ndk;27.2.12479018`, `platform-tools` (подойдёт Android Studio или `sdkmanager` из command-line tools).
+- Android SDK: `platforms;android-34`, `build-tools;34.0.0`, `ndk;27.2.12479018`, `platform-tools` — подойдёт Android Studio или `sdkmanager` из command-line tools.
 
-Скрипты сами находят SDK/JDK: параметры `-SdkRoot` и `-JdkHome`, затем переменные `ANDROID_HOME` / `JAVA_HOME`, затем `C:\Android\Sdk` и `C:\Android\jdk17`.
+Скрипты сами находят SDK и JDK: параметры `-SdkRoot` и `-JdkHome`, затем переменные `ANDROID_HOME` / `JAVA_HOME`, затем `C:\Android\Sdk` и `C:\Android\jdk17`.
 
 ```powershell
 # 1. Нативная библиотека hev-socks5-tunnel для arm64-v8a, armeabi-v7a и x86_64
 ./scripts/build-native.ps1
 
-# 2. APK (aapt2 -> javac -> d8 -> PackApk -> zipalign -> apksigner)
+# 2. APK (aapt2 → javac → d8 → PackApk → zipalign → apksigner)
 ./scripts/build-android.ps1
 
 # 3. Windows-клиент (self-contained single-file exe)
@@ -100,14 +125,14 @@
 
 Заметки:
 
-- **Путь к репозиторию с кириллицей.** `ndk-build` и часть утилит Android SDK не понимают не-ASCII пути, поэтому `build-native.ps1` и `build-android.ps1` при не-ASCII пути к проекту используют рабочие каталоги `C:\tlt\native` и `C:\tlt\android-build` (можно задать свои через `-WorkDir`, только ASCII). На `C:\...`-путях с латиницей всё собирается внутри `build\`.
+- **Путь к репозиторию с кириллицей.** `ndk-build` и часть утилит Android SDK не понимают не-ASCII пути, поэтому `build-native.ps1` и `build-android.ps1` при не-ASCII пути к проекту используют рабочие каталоги `C:\tlt\native` и `C:\tlt\android-build` (можно задать свои через `-WorkDir`, только ASCII). При пути из латиницы всё собирается внутри `build\`.
 - **Ключ подписи.** Если файла `android\cablebridge.jks` нет, `build-android.ps1` создаст его сам (пароль и alias `cablebridge`) — этого достаточно для локальной сборки. Для публичных релизов используйте свой постоянный ключ и не коммитьте его: `.gitignore` уже исключает `*.jks`.
 - **Требование Android 11+.** В APK `resources.arsc` и `lib/*.so` должны лежать без сжатия и быть выровнены, иначе установка падает с `Failure [-124]`. За это отвечают `android/tools/PackApk.java` и `zipalign -p 4`.
-- **Тулчейн с нуля.** `scripts/dev/setup-toolchain.ps1` скачивает JDK 17, Android SDK/NDK и .NET SDK 8 в `%LOCALAPPDATA%` (тем же путям, что ищут скрипты сборки). Он рассчитан на чистую Windows-машину и не нужен, если всё уже установлено.
+- **Тулчейн с нуля.** `scripts/dev/setup-toolchain.ps1` скачивает JDK 17, Android SDK/NDK и .NET SDK 8 в `%LOCALAPPDATA%` (в те же пути, которые ищут скрипты сборки). Он рассчитан на чистую Windows-машину и не нужен, если всё уже установлено.
 
-### CI и релизы
+## CI и релизы
 
-Workflow [`.github/workflows/build.yml`](.github/workflows/build.yml) на `windows-latest` собирает нативную библиотеку, APK, Windows-клиент и релизный zip, а на `push` в `main` и в pull request выкладывает их в артефакты сборки. При пуше тега вида `v1.0.0` создаётся GitHub Release с zip и APK вложениями (версия берётся из тега).
+Workflow [`.github/workflows/build.yml`](.github/workflows/build.yml) на `windows-latest` собирает нативную библиотеку, APK, Windows-клиент и релизный zip. На каждый push в `main` и pull request результаты доступны в артефактах сборки. При пуше тега вида `v1.0.0` создаётся GitHub Release, к которому прикрепляются `CableBridge-1.0.0-win64.zip` и `CableBridge-android.apk`; версия берётся из тега.
 
 Чтобы релизные APK подписывались постоянным ключом, добавьте в **Settings → Secrets and variables → Actions**:
 
@@ -118,7 +143,7 @@ Workflow [`.github/workflows/build.yml`](.github/workflows/build.yml) на `wind
 | `ANDROID_KEY_PASSWORD` | пароль ключа |
 | `ANDROID_KEY_ALIAS` | alias ключа |
 
-Без этих секретов сборка пройдёт, но APK будет подписан одноразовым ключом, и обновление поверх ранее установленной версии не встанет.
+Без этих секретов сборка тоже пройдёт, но APK будет подписан одноразовым ключом, и обновление поверх ранее установленной версии не встанет.
 
 ## Структура репозитория
 
@@ -183,5 +208,3 @@ CableBridge/
 ## Лицензия
 
 [MIT](LICENSE). В проекте используется [hev-socks5-tunnel](https://github.com/heiher/hev-socks5-tunnel) (MIT) вместе с сабмодулями — см. [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
-#   C a b l e B r i d g e  
- 
