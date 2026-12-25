@@ -1,0 +1,35 @@
+# ---- build outputs -----------------------------------------------------------
+/dist/
+/build/
+bin/
+obj/
+*.apk
+*.aab
+*.idsig
+*.exe
+*.dll
+*.pdb
+*.so
+*.log
+
+# ---- signing keys (never commit) ----------------------------------------------
+*.jks
+*.keystore
+*.p12
+
+# ---- Android platform-tools copied next to the release build ------------------
+/platform-tools/
+
+# ---- native artifacts of the vendored hev-socks5-tunnel ------------------------
+android/native/hev-socks5-tunnel/obj/
+android/native/hev-socks5-tunnel/libs/
+
+# ---- IDE / OS ------------------------------------------------------------------
+.vs/
+.idea/
+.vscode/
+*.user
+*.suo
+Thumbs.db
+Desktop.ini
+.DS_Store

@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="AppTheme" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#0B1220</item>
+        <item name="android:colorBackground">#0B1220</item>
+        <item name="android:colorAccent">#38BDF8</item>
+        <item name="android:colorPrimary">#0B1220</item>
+        <item name="android:colorPrimaryDark">#0B1220</item>
+        <item name="android:colorControlActivated">#38BDF8</item>
+        <item name="android:statusBarColor">#0B1220</item>
+        <item name="android:navigationBarColor">#0C1527</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:colorEdgeEffect">#38BDF8</item>
+        <item name="android:alertDialogTheme">@style/DarkDialog</item>
+    </style>
+
+    <style name="DarkDialog" parent="@android:style/Theme.Material.Dialog.Alert">
+        <item name="android:colorAccent">#38BDF8</item>
+        <item name="android:colorBackground">#0F172A</item>
+        <item name="android:colorBackgroundFloating">#101B31</item>
+        <item name="android:textColorPrimary">#F1F5F9</item>
+        <item name="android:textColorSecondary">#94A3B8</item>
+        <item name="android:textColorAlertDialogListItem">#E2E8F0</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+    </style>
+</resources>
