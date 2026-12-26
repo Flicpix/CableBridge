@@ -29,6 +29,8 @@ public class MainView extends View {
         void onPowerPressed();
 
         void onHelpPressed();
+
+        void onModePressed(int mode);
     }
 
     // Palette (shared with the PC client).
@@ -62,6 +64,9 @@ public class MainView extends View {
     private float contentW;
     private float u;
     private final RectF headerRect = new RectF();
+    private final RectF modeRect = new RectF();
+    private final RectF usbRect = new RectF();
+    private final RectF btRect = new RectF();
     private final RectF statusRect = new RectF();
     private final RectF statsRect = new RectF();
     private final RectF footerRect = new RectF();
@@ -75,7 +80,11 @@ public class MainView extends View {
     private float touchR;
 
     // State snapshot.
+    private int mode = TunnelState.TRANSPORT_USB;
+    private int transport = TunnelState.TRANSPORT_USB;
     private int state = TunnelState.IDLE;
+    private boolean btWaiting;
+    private boolean btConnected;
     private boolean pcOnline;
     private boolean pcChecking;
     private String error;
@@ -85,6 +94,7 @@ public class MainView extends View {
     private long downSpeed;
     private boolean pressedPower;
     private boolean pressedHelp;
+    private int pressedMode = -1;
 
     public MainView(Context context, Listener listener) {
         super(context);
@@ -99,9 +109,14 @@ public class MainView extends View {
     }
 
     /** Updates the displayed snapshot; redraws only when something actually changed. */
-    public void setState(int state, boolean pcOnline, boolean pcChecking, String error,
+    public void setState(int mode, int transport, int state, boolean btWaiting, boolean btConnected,
+                         boolean pcOnline, boolean pcChecking, String error,
                          long upBytes, long downBytes, long upSpeed, long downSpeed) {
-        boolean changed = this.state != state
+        boolean changed = this.mode != mode
+                || this.transport != transport
+                || this.state != state
+                || this.btWaiting != btWaiting
+                || this.btConnected != btConnected
                 || this.pcOnline != pcOnline
                 || this.pcChecking != pcChecking
                 || (error == null ? this.error != null : !error.equals(this.error))
@@ -112,7 +127,11 @@ public class MainView extends View {
         if (!changed) {
             return;
         }
+        this.mode = mode;
+        this.transport = transport;
         this.state = state;
+        this.btWaiting = btWaiting;
+        this.btConnected = btConnected;
         this.pcOnline = pcOnline;
         this.pcChecking = pcChecking;
         this.error = error;
@@ -121,6 +140,15 @@ public class MainView extends View {
         this.upSpeed = upSpeed;
         this.downSpeed = downSpeed;
         invalidate();
+    }
+
+    /** Selected mode while idle, the transport of the running session otherwise. */
+    private int shownMode() {
+        return state == TunnelState.IDLE ? mode : transport;
+    }
+
+    private boolean isBluetoothMode() {
+        return shownMode() == TunnelState.TRANSPORT_BLUETOOTH;
     }
 
     public boolean isAnimationNeeded() {
@@ -141,7 +169,7 @@ public class MainView extends View {
         contentW = Math.max(100f, Math.min(w - 2f * margin, 520f * d));
         left = (w - contentW) / 2f;
 
-        final float baseBlock = 500f * d;
+        final float baseBlock = 546f * d;
         float k = 1f;
         float avail = h - 8f * d;
         if (avail < baseBlock) {
@@ -150,6 +178,7 @@ public class MainView extends View {
         u = d * k;
 
         float headerH = 40f * u;
+        float modeH = 34f * u;
         float statusH = 130f * u;
         float btnArea = 116f * u;
         float labelH = 28f * u;
@@ -157,11 +186,12 @@ public class MainView extends View {
         float statsH = 82f * u;
         float footerH = 32f * u;
         float g1 = 14f * u;
+        float g1b = 10f * u;
         float g2 = 14f * u;
         float g3 = 10f * u;
         float g4 = 12f * u;
 
-        float blockH = headerH + g1 + statusH + g2 + btnArea + labelH + hintH + g3 + statsH + g4 + footerH;
+        float blockH = headerH + g1 + modeH + g1b + statusH + g2 + btnArea + labelH + hintH + g3 + statsH + g4 + footerH;
         float extra = h - blockH;
         float top = 12f * d + Math.max(0f, extra) * 0.32f;
         if (k >= 1f && extra > 0f) {
@@ -175,6 +205,11 @@ public class MainView extends View {
         float y = top;
         headerRect.set(left, y, left + contentW, y + headerH);
         y += headerH + g1;
+        modeRect.set(left, y, left + contentW, y + modeH);
+        float half = contentW / 2f;
+        usbRect.set(left, y, left + half, y + modeH);
+        btRect.set(left + half, y, left + contentW, y + modeH);
+        y += modeH + g1b;
         statusRect.set(left, y, left + contentW, y + statusH);
         y += statusH + g2;
         btnCx = w / 2f;
@@ -208,6 +243,7 @@ public class MainView extends View {
 
         drawBackground(c, w, h);
         drawHeader(c);
+        drawModeSwitch(c);
         drawStatusCard(c);
         drawStatsCard(c);
         drawPowerButton(c);
@@ -237,8 +273,60 @@ public class MainView extends View {
         r.set(tx, headerRect.top - 1f * u, left + contentW, headerRect.top + 21f * u);
         drawTextInRect(c, "CableBridge", r, TEXT_MAIN, Paint.Align.LEFT, sp(20f), medium, 0f);
         r.set(tx, headerRect.top + 20f * u, left + contentW, headerRect.bottom + 2f * u);
-        drawTextInRect(c, "Интернет с ПК на телефон по USB", r, TEXT_MUTED, Paint.Align.LEFT, sp(11.5f), regular, 0f);
+        drawTextInRect(c, "Интернет с ПК на телефон: USB и Bluetooth", r, TEXT_MUTED, Paint.Align.LEFT, sp(11.5f), regular, 0f);
     }
+
+    /** Segmented USB / Bluetooth switch; can only be changed while the tunnel is idle. */
+    private void drawModeSwitch(Canvas c) {
+        boolean enabled = state == TunnelState.IDLE;
+        float rad = 12f * u;
+        fill.setShader(null);
+        fill.setColor(0xFF0F1B30);
+        c.drawRoundRect(modeRect, rad, rad, fill);
+        stroke.setShader(null);
+        stroke.setStrokeWidth(Math.max(1f, 1.2f * u));
+        stroke.setColor(CARD_BORDER);
+        c.drawRoundRect(modeRect, rad, rad, stroke);
+
+        int selected = shownMode();
+        drawModeSegment(c, usbRect, "USB", TunnelState.TRANSPORT_USB, selected == TunnelState.TRANSPORT_USB, enabled);
+        drawModeSegment(c, btRect, "Bluetooth", TunnelState.TRANSPORT_BLUETOOTH,
+                selected == TunnelState.TRANSPORT_BLUETOOTH, enabled);
+    }
+
+    private void drawModeSegment(Canvas c, RectF rect, String label, int modeId, boolean selected, boolean enabled) {
+        float rad = 10f * u;
+        float inset = 3f * u;
+        r.set(rect.left + inset, rect.top + inset, rect.right - inset, rect.bottom - inset);
+        boolean pressed = pressedMode == modeId;
+        if (selected) {
+            int alpha = enabled ? 255 : 170;
+            fill.setShader(new LinearGradient(r.left, r.top, r.right, r.bottom,
+                    withAlpha(0xFF0EA5E9, alpha), withAlpha(0xFF2563EB, alpha), Shader.TileMode.CLAMP));
+            c.drawRoundRect(r, rad, rad, fill);
+            fill.setShader(null);
+        } else if (pressed) {
+            fill.setColor(0x1AFFFFFF);
+            c.drawRoundRect(r, rad, rad, fill);
+        }
+        int color = selected ? 0xFFFFFFFF : (enabled ? TEXT_MUTED : TEXT_DIM);
+        drawTextInRect(c, label, r, color, Paint.Align.CENTER, sp(13f), selected ? medium : regular, 0f);
+        // Small indicator that the transport is currently carrying traffic.
+        if (selected && state != TunnelState.IDLE) {
+            int dot = state == TunnelState.CONNECTED ? GREEN : (state == TunnelState.CONNECTING ? AMBER : TEXT_DIM);
+            fill.setColor(dot);
+            Paint.FontMetrics fm = text.getFontMetrics();
+            float base = r.centerY() - (fm.ascent + fm.descent) / 2f;
+            text.setTypeface(medium);
+            text.setTextSize(sp(13f));
+            text.setTextAlign(Paint.Align.LEFT);
+            float textW = text.measureText(label);
+            float dotX = r.centerX() + textW / 2f + 7f * u;
+            c.drawCircle(dotX, base + fm.ascent * 0.42f, 2.6f * u, fill);
+        }
+    }
+
+
 
     private void drawLogoBadge(Canvas c, RectF b) {
         float rad = b.width() * 0.23f;
@@ -310,6 +398,9 @@ public class MainView extends View {
     private String statusTitle() {
         switch (state) {
             case TunnelState.CONNECTING:
+                if (isBluetoothMode() && btWaiting) {
+                    return "Ожидание ПК…";
+                }
                 return "Подключение…";
             case TunnelState.CONNECTED:
                 return "Подключено";
@@ -323,14 +414,26 @@ public class MainView extends View {
     private String statusDetail() {
         switch (state) {
             case TunnelState.CONNECTING:
+                if (isBluetoothMode()) {
+                    if (btWaiting) {
+                        return "Bluetooth включён. Запустите CableBridge на ПК с Bluetooth-режимом — ПК подключится сам.";
+                    }
+                    return "ПК на связи. Устанавливаю VPN-соединение через Bluetooth…";
+                }
                 return "Устанавливаю VPN-соединение с ПК…";
             case TunnelState.CONNECTED:
+                if (isBluetoothMode()) {
+                    return "Весь трафик телефона идёт через ПК по Bluetooth. Можно пользоваться интернетом.";
+                }
                 return "Весь трафик телефона идёт через ПК. Можно пользоваться интернетом.";
             case TunnelState.STOPPING:
                 return "Завершаю работу туннеля…";
             default:
                 if (hasError()) {
                     return error;
+                }
+                if (isBluetoothMode()) {
+                    return "Нажмите кнопку, чтобы пустить интернет с ПК на телефон по Bluetooth.";
                 }
                 return "Нажмите кнопку, чтобы пустить интернет с ПК на телефон по USB.";
         }
@@ -403,7 +506,18 @@ public class MainView extends View {
 
         String pcText;
         int pcColor;
-        if (pcChecking && !pcOnline) {
+        if (isBluetoothMode()) {
+            if (state == TunnelState.CONNECTED || (state == TunnelState.CONNECTING && btConnected)) {
+                pcText = "на связи";
+                pcColor = GREEN;
+            } else if (state == TunnelState.CONNECTING) {
+                pcText = "ожидание…";
+                pcColor = TEXT_DIM;
+            } else {
+                pcText = "не подключено";
+                pcColor = hasError() ? RED : TEXT_DIM;
+            }
+        } else if (pcChecking && !pcOnline) {
             pcText = "проверка…";
             pcColor = TEXT_DIM;
         } else if (pcOnline) {
@@ -564,10 +678,14 @@ public class MainView extends View {
         String hint;
         int color;
         if (state == TunnelState.CONNECTED) {
-            hint = "Трафик идёт через ПК по USB";
+            hint = isBluetoothMode() ? "Трафик идёт через ПК по Bluetooth" : "Трафик идёт через ПК по USB";
             color = GREEN;
         } else if (state == TunnelState.CONNECTING) {
-            hint = "Устанавливаю VPN-соединение…";
+            if (isBluetoothMode()) {
+                hint = btWaiting ? "Жду подключения ПК по Bluetooth…" : "Устанавливаю VPN-соединение…";
+            } else {
+                hint = "Устанавливаю VPN-соединение…";
+            }
             color = TEXT_DIM;
         } else if (state == TunnelState.STOPPING) {
             hint = "Завершаю работу…";
@@ -575,6 +693,9 @@ public class MainView extends View {
         } else if (hasError()) {
             hint = error;
             color = RED;
+        } else if (isBluetoothMode()) {
+            hint = "Нажмите, чтобы подключиться к ПК по Bluetooth";
+            color = TEXT_MUTED;
         } else if (pcChecking && !pcOnline) {
             hint = "Ищу CableBridge на ПК…";
             color = TEXT_DIM;
@@ -603,7 +724,7 @@ public class MainView extends View {
         int linkColor = pressedHelp ? ACCENT_LIGHT : ACCENT;
         r.set(footerRect.left + 2f * u, footerRect.top, footerRect.right, footerRect.bottom);
         drawTextInRect(c, "Как подключить?  ›", r, linkColor, Paint.Align.LEFT, sp(13.5f), medium, 0f);
-        drawTextInRect(c, "CableBridge 1.0.0", footerRect, 0xFF475569, Paint.Align.RIGHT, sp(11f), regular, 0f);
+        drawTextInRect(c, "CableBridge 1.1.0", footerRect, 0xFF475569, Paint.Align.RIGHT, sp(11f), regular, 0f);
     }
 
     // ---------------------------------------------------------------- helpers
@@ -682,10 +803,35 @@ public class MainView extends View {
                 && y >= footerRect.top - 8f * density && y <= footerRect.bottom + 8f * density;
     }
 
+    /** Returns the USB/Bluetooth segment under the point, or -1 when switching is unavailable. */
+    private int modeAt(float x, float y) {
+        if (state != TunnelState.IDLE) {
+            return -1;
+        }
+        float slop = 6f * density;
+        if (y < modeRect.top - slop || y > modeRect.bottom + slop) {
+            return -1;
+        }
+        if (x >= usbRect.left && x <= usbRect.right) {
+            return TunnelState.TRANSPORT_USB;
+        }
+        if (x >= btRect.left && x <= btRect.right) {
+            return TunnelState.TRANSPORT_BLUETOOTH;
+        }
+        return -1;
+    }
+
     @Override
     public boolean onTouchEvent(MotionEvent e) {
         switch (e.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
+                pressedMode = modeAt(e.getX(), e.getY());
+                if (pressedMode >= 0) {
+                    pressedPower = false;
+                    pressedHelp = false;
+                    invalidate();
+                    return true;
+                }
                 pressedPower = inPower(e.getX(), e.getY());
                 pressedHelp = inHelp(e.getX(), e.getY());
                 if (pressedPower || pressedHelp) {
@@ -696,9 +842,11 @@ public class MainView extends View {
             case MotionEvent.ACTION_MOVE: {
                 boolean pp = pressedPower && inPower(e.getX(), e.getY());
                 boolean ph = pressedHelp && inHelp(e.getX(), e.getY());
-                if (pp != pressedPower || ph != pressedHelp) {
+                int pm = pressedMode >= 0 && modeAt(e.getX(), e.getY()) == pressedMode ? pressedMode : -1;
+                if (pp != pressedPower || ph != pressedHelp || pm != pressedMode) {
                     pressedPower = pp;
                     pressedHelp = ph;
+                    pressedMode = pm;
                     invalidate();
                 }
                 return true;
@@ -706,8 +854,13 @@ public class MainView extends View {
             case MotionEvent.ACTION_UP: {
                 boolean pp = pressedPower && inPower(e.getX(), e.getY());
                 boolean ph = pressedHelp && inHelp(e.getX(), e.getY());
+                int clickedMode = -1;
+                if (pressedMode >= 0 && modeAt(e.getX(), e.getY()) == pressedMode) {
+                    clickedMode = pressedMode;
+                }
                 pressedPower = false;
                 pressedHelp = false;
+                pressedMode = -1;
                 invalidate();
                 if (pp) {
                     performClick();
@@ -715,12 +868,16 @@ public class MainView extends View {
                 } else if (ph) {
                     performClick();
                     listener.onHelpPressed();
+                } else if (clickedMode >= 0) {
+                    performClick();
+                    listener.onModePressed(clickedMode);
                 }
                 return true;
             }
             case MotionEvent.ACTION_CANCEL:
                 pressedPower = false;
                 pressedHelp = false;
+                pressedMode = -1;
                 invalidate();
                 return true;
             default:

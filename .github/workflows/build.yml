@@ -83,7 +83,7 @@ jobs:
       - name: Resolve version
         shell: pwsh
         run: |
-          $version = '1.0.0'
+          $version = '1.1.0'
           if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -match '^v(.+)$') { $version = $Matches[1] }
           "VERSION=$version" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
           Write-Host "Version: $version"
@@ -115,7 +115,7 @@ jobs:
         run: |
           $params = @{
             VersionName = $env:VERSION
-            VersionCode = 1
+            VersionCode = 2
           }
           if ($env:SIGNING_KEY)   { $params.Keystore = $env:SIGNING_KEY }
           if ($env:KEY_ALIAS)     { $params.KeyAlias = $env:KEY_ALIAS }

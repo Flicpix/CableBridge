@@ -17,6 +17,7 @@ public sealed class UiModel
     public bool AutoStart { get; set; }
     public bool StartWithWindows { get; set; }
     public bool StartMinimized { get; set; }
+    public bool BluetoothEnabled { get; set; }
     public string DownValue { get; set; } = "0 Б";
     public string DownSpeed { get; set; } = "0 КБ/с";
     public string UpValue { get; set; } = "0 Б";
@@ -27,7 +28,7 @@ public sealed class UiModel
 public sealed class MainCanvas : Control
 {
     private const float DesignWidth = 500f;
-    private const float DesignHeight = 656f;
+    private const float DesignHeight = 692f;
 
     private static readonly Color BgTop = Color.FromArgb(11, 18, 32);
     private static readonly Color BgBottom = Color.FromArgb(12, 21, 39);
@@ -43,12 +44,13 @@ public sealed class MainCanvas : Control
     private static readonly Color Divider = Color.FromArgb(30, 44, 70);
     private static readonly Color RowText = Color.FromArgb(203, 213, 225);
 
-    private static readonly string[] OptionKeys = { "opt:0", "opt:1", "opt:2" };
+    private static readonly string[] OptionKeys = { "opt:0", "opt:1", "opt:2", "opt:3" };
     private static readonly string[] OptionLabels =
     {
         "Запускать мост автоматически",
         "Запускать при входе в Windows",
         "Запускать свёрнутым в трей",
+        "Bluetooth-режим (без кабеля)",
     };
 
     private UiModel _model = new();
@@ -136,7 +138,7 @@ public sealed class MainCanvas : Control
         DrawText(g, "CableBridge", fTitle, TextMain, R(82, 16, 320, 30));
 
         using var fSub = F(9f);
-        DrawText(g, "Интернет с ПК на телефон по USB", fSub, TextMuted, R(83, 45, 380, 20));
+        DrawText(g, "Интернет с ПК на телефон: USB и Bluetooth", fSub, TextMuted, R(83, 45, 390, 20));
     }
 
     // ------------------------------------------------------------ status card
@@ -297,7 +299,7 @@ public sealed class MainCanvas : Control
 
     private void DrawOptions(Graphics g)
     {
-        var card = R(24, 464, 452, 116);
+        var card = R(24, 464, 452, 149);
         Glyphs.FillRounded(g, Offset(card, 0, S(4)), S(16), Color.FromArgb(65, 0, 0, 0));
         using (var brush = new LinearGradientBrush(card, Color.FromArgb(18, 30, 52), Color.FromArgb(14, 25, 44), 90f))
         {
@@ -305,10 +307,10 @@ public sealed class MainCanvas : Control
         }
         Glyphs.DrawRounded(g, card, S(16), CardBorder, Math.Max(1f, S(1)));
 
-        bool[] checks = { _model.AutoStart, _model.StartWithWindows, _model.StartMinimized };
+        bool[] checks = { _model.AutoStart, _model.StartWithWindows, _model.StartMinimized, _model.BluetoothEnabled };
         using var fOpt = F(9.5f);
 
-        for (int i = 0; i < 3; i++)
+        for (int i = 0; i < OptionLabels.Length; i++)
         {
             bool hover = _hover == OptionKeys[i];
             var cb = R(46, 479 + i * 33, 18, 18);
@@ -348,11 +350,11 @@ public sealed class MainCanvas : Control
     {
         using var fLink = F(9f, semibold: true);
         using var fPlain = F(9f);
-        DrawText(g, "Как подключить?", fLink, _hover == "help" ? AccentLight : Accent, R(24, 592, 170, 24));
-        DrawText(g, "Журнал", fPlain, _hover == "log" ? TextMain : TextMuted, R(300, 592, 70, 24), StringAlignment.Far);
-        DrawText(g, "Свернуть в трей", fPlain, _hover == "hide" ? TextMain : TextMuted, R(380, 592, 96, 24), StringAlignment.Far);
+        DrawText(g, "Как подключить?", fLink, _hover == "help" ? AccentLight : Accent, R(24, 625, 170, 24));
+        DrawText(g, "Журнал", fPlain, _hover == "log" ? TextMain : TextMuted, R(300, 625, 70, 24), StringAlignment.Far);
+        DrawText(g, "Свернуть в трей", fPlain, _hover == "hide" ? TextMain : TextMuted, R(380, 625, 96, 24), StringAlignment.Far);
         using var fVer = F(7.5f);
-        DrawText(g, "CableBridge 1.0.0", fVer, Color.FromArgb(71, 85, 105), R(0, 624, 500, 16), StringAlignment.Center);
+        DrawText(g, "CableBridge 1.1.0", fVer, Color.FromArgb(71, 85, 105), R(0, 657, 500, 16), StringAlignment.Center);
     }
 
     // ------------------------------------------------------------- text/draw
@@ -377,13 +379,13 @@ public sealed class MainCanvas : Control
     {
         if (logical.X < 0 || logical.Y < 0 || logical.X > DesignWidth || logical.Y > DesignHeight) return null;
         if (new RectangleF(24, 364, 452, 56).Contains(logical)) return "button";
-        for (int i = 0; i < 3; i++)
+        for (int i = 0; i < OptionKeys.Length; i++)
         {
             if (new RectangleF(30, 474 + i * 33, 440, 28).Contains(logical)) return OptionKeys[i];
         }
-        if (new RectangleF(16, 586, 180, 32).Contains(logical)) return "help";
-        if (new RectangleF(296, 586, 80, 32).Contains(logical)) return "log";
-        if (new RectangleF(378, 586, 108, 32).Contains(logical)) return "hide";
+        if (new RectangleF(16, 619, 180, 32).Contains(logical)) return "help";
+        if (new RectangleF(296, 619, 80, 32).Contains(logical)) return "log";
+        if (new RectangleF(378, 619, 108, 32).Contains(logical)) return "hide";
         return null;
     }
 

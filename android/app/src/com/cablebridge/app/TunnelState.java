@@ -7,7 +7,17 @@ public final class TunnelState {
     public static final int CONNECTED = 2;
     public static final int STOPPING = 3;
 
+    /** Transport used for the current (or last) session. */
+    public static final int TRANSPORT_USB = 0;
+    public static final int TRANSPORT_BLUETOOTH = 1;
+
     public static volatile int state = IDLE;
+    /** Transport of the current (or last) session. */
+    public static volatile int transport = TRANSPORT_USB;
+    /** Bluetooth mode: RFCOMM server is listening for the PC, link is not up yet. */
+    public static volatile boolean btWaiting;
+    /** Bluetooth mode: the PC has connected over RFCOMM and the multiplexer is running. */
+    public static volatile boolean btConnected;
     /** Last error text (null when there is no error). */
     public static volatile String error;
     /** Bytes uploaded from the phone to the PC. */

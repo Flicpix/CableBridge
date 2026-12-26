@@ -16,7 +16,7 @@ param(
     [string]$Configuration = 'Release',
     [string]$Runtime = 'win-x64',
     [string]$OutDir = '',
-    [string]$Version = '1.0.0',
+    [string]$Version = '1.1.0',
     [string]$Dotnet = ''
 )
 $ErrorActionPreference = 'Stop'

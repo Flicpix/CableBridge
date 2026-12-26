@@ -8,6 +8,7 @@ public sealed class AppSettings
     public bool AutoStartBridge { get; set; } = true;
     public bool StartWithWindows { get; set; } = false;
     public bool StartMinimized { get; set; } = true;
+    public bool BluetoothEnabled { get; set; } = true;
 
     private static string FilePath => Path.Combine(AppLog.DataDir, "settings.json");
 

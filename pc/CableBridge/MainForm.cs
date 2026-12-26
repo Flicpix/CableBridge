@@ -25,6 +25,13 @@ public sealed class MainForm : Form
         "   (в карточке появится название телефона).\n\n" +
         "5. В приложении на телефоне нажмите «Подключить» и разрешите\n" +
         "   создание VPN-подключения. Готово — трафик телефона идёт через ПК.\n\n" +
+        "Режим Bluetooth (без кабеля):\n" +
+        "• Сопрягите телефон с ПК в параметрах Bluetooth Windows (один раз).\n" +
+        "• На ПК оставьте включённым флажок «Bluetooth-режим (без кабеля)»\n" +
+        "  (после переключения флажка мост перезапускать не нужно).\n" +
+        "• В приложении на телефоне выберите «Bluetooth» и нажмите «Подключить»,\n" +
+        "  разрешите Bluetooth и VPN. ПК сам подключится к телефону.\n" +
+        "• Скорость Bluetooth ниже, чем по USB (около 1–2 Мбит/с).\n\n" +
         "Если телефон не найден:\n" +
         "• проверьте, что кабель поддерживает передачу данных, и попробуйте\n" +
         "  другой USB-порт;\n" +
@@ -66,7 +73,7 @@ public sealed class MainForm : Form
         _settings.ApplyWindowsAutostart();
 
         Text = "CableBridge";
-        ClientSize = new Size(500, 656);
+        ClientSize = new Size(500, 692);
         AutoScaleMode = AutoScaleMode.Dpi;
         AutoScaleDimensions = new SizeF(96f, 96f);
         FormBorderStyle = FormBorderStyle.FixedSingle;
@@ -245,7 +252,7 @@ public sealed class MainForm : Form
         Cursor = Cursors.WaitCursor;
         try
         {
-            _bridge.Start();
+            _bridge.Start(_settings.BluetoothEnabled);
         }
         finally
         {
@@ -291,9 +298,11 @@ public sealed class MainForm : Form
             case 0: _settings.AutoStartBridge = !_settings.AutoStartBridge; break;
             case 1: _settings.StartWithWindows = !_settings.StartWithWindows; break;
             case 2: _settings.StartMinimized = !_settings.StartMinimized; break;
+            case 3: _settings.BluetoothEnabled = !_settings.BluetoothEnabled; break;
         }
         _settings.Save();
         if (index == 1 || index == 2) _settings.ApplyWindowsAutostart();
+        if (index == 3) _bridge.SetBluetoothEnabled(_settings.BluetoothEnabled);
         UpdateUi();
     }
 
@@ -302,7 +311,7 @@ public sealed class MainForm : Form
         switch (link)
         {
             case "help":
-                using (var dlg = new InfoDialog("Как подключить телефон", HelpText, monospace: false, width: 600, height: 580))
+                using (var dlg = new InfoDialog("Как подключить телефон", HelpText, monospace: false, width: 620, height: 660))
                 {
                     dlg.ShowDialog(this);
                 }
@@ -330,6 +339,9 @@ public sealed class MainForm : Form
 
         var status = _bridge.Adb.Status;
         bool running = _bridge.Running;
+        BtState btState = running ? _bridge.Bt.State : BtState.Stopped;
+        string btName = _bridge.Bt.DeviceName is { Length: > 0 } n ? n : "телефон";
+        bool btConnected = running && btState == BtState.Connected;
 
         var model = new UiModel
         {
@@ -337,6 +349,7 @@ public sealed class MainForm : Form
             AutoStart = _settings.AutoStartBridge,
             StartWithWindows = _settings.StartWithWindows,
             StartMinimized = _settings.StartMinimized,
+            BluetoothEnabled = _settings.BluetoothEnabled,
         };
 
         // speed sampling with light smoothing
@@ -379,6 +392,24 @@ public sealed class MainForm : Form
             model.HintIsError = _bridge.StartError != null;
             _shortStatus = "мост остановлен";
         }
+        else if (status.State == BridgeState.Connected)
+        {
+            model.State = BridgeState.Connected;
+            model.StatusTitle = "Подключено";
+            model.StatusDetail = "Телефон выходит в интернет через этот ПК (USB)";
+            model.Device = status.Model ?? "—";
+            model.Hint = "Запустите CableBridge на телефоне и нажмите «Подключить»";
+            _shortStatus = status.Model is { Length: > 0 } ? "подключено: " + status.Model : "подключено";
+        }
+        else if (btConnected)
+        {
+            model.State = BridgeState.Connected;
+            model.StatusTitle = "Подключено";
+            model.StatusDetail = "Телефон на связи с ПК по Bluetooth";
+            model.Device = btName + " · Bluetooth";
+            model.Hint = "В приложении на телефоне выбран режим «Bluetooth»";
+            _shortStatus = "подключено по Bluetooth: " + btName;
+        }
         else
         {
             model.State = status.State;
@@ -387,22 +418,38 @@ public sealed class MainForm : Form
             model.Device = status.Model ?? "—";
             switch (status.State)
             {
-                case BridgeState.Connected:
-                    model.Hint = "Запустите CableBridge на телефоне и нажмите «Подключить»";
-                    _shortStatus = status.Model is { Length: > 0 } ? "подключено: " + status.Model : "подключено";
-                    break;
                 case BridgeState.Unauthorized:
                     model.Hint = "Подтвердите запрос «Разрешить отладку по USB» на телефоне";
                     _shortStatus = "нужно разрешение на телефоне";
                     break;
                 case BridgeState.WaitingForDevice:
-                    model.Hint = "Подключите телефон кабелем USB";
-                    _shortStatus = "ожидание телефона";
+                    if (_bridge.BluetoothEnabled)
+                    {
+                        model.StatusDetail = "Подключите телефон по USB или включите режим «Bluetooth» в приложении";
+                    }
+                    model.Hint = BtHint(btState);
+                    _shortStatus = btState switch
+                    {
+                        BtState.Connecting => "подключение по Bluetooth…",
+                        _ => _bridge.BluetoothEnabled ? "ожидание телефона (USB / Bluetooth)" : "ожидание телефона",
+                    };
                     break;
                 case BridgeState.Error:
-                    model.Hint = "Проверьте журнал и перезапустите мост";
-                    model.HintIsError = true;
-                    _shortStatus = "ошибка";
+                    if (_bridge.BluetoothEnabled && btState is BtState.Waiting or BtState.Connecting)
+                    {
+                        // USB is not usable (for example, adb.exe is missing), but Bluetooth still works.
+                        model.State = BridgeState.WaitingForDevice;
+                        model.StatusTitle = "Ожидание телефона";
+                        model.StatusDetail = "USB недоступен — можно подключиться по Bluetooth";
+                        model.Hint = BtHint(btState);
+                        _shortStatus = "ожидание телефона (Bluetooth)";
+                    }
+                    else
+                    {
+                        model.Hint = "Проверьте журнал и перезапустите мост";
+                        model.HintIsError = true;
+                        _shortStatus = "ошибка";
+                    }
                     break;
                 default:
                     model.Hint = "Настраиваю соединение…";
@@ -432,6 +479,18 @@ public sealed class MainForm : Form
     {
         _miToggle.Text = _bridge.Running ? "Остановить мост" : "Подключить мост";
         _miStatus.Text = "Статус: " + _shortStatus;
+    }
+
+    private string BtHint(BtState bt)
+    {
+        if (!_settings.BluetoothEnabled) return "Подключите телефон кабелем USB";
+        return bt switch
+        {
+            BtState.Unsupported => "Bluetooth на ПК недоступен — используйте USB-кабель",
+            BtState.Connecting => "Bluetooth: подключаюсь к телефону…",
+            BtState.Connected => "Bluetooth: телефон на связи",
+            _ => "USB: подключите кабель · Bluetooth: жду телефон в приложении",
+        };
     }
 
     private static string FormatBytes(long bytes)

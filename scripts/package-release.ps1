@@ -26,7 +26,7 @@
     README_RU.txt to put next to the binaries. Default: <repo>\docs\README_RU.txt.
 #>
 param(
-    [string]$Version = '1.0.0',
+    [string]$Version = '1.1.0',
     [string]$Dist = '',
     [string]$OutDir = '',
     [string]$PlatformToolsDir = '',

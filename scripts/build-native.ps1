@@ -77,7 +77,7 @@ Write-Host "[2/3] ndk-build ($($abis -join ', ')) ..."
 Push-Location $dst
 try {
     & "$ndk\ndk-build.cmd" "-j$Jobs" "NDK_PROJECT_PATH=$dst" "APP_BUILD_SCRIPT=$dst\Android.mk" `
-        "NDK_APPLICATION_MK=$dst\Application.mk" "NDK_OUT=$dst\obj" "NDK_LIBS_OUT=$dst\libs" "REV_ID=1.0.0"
+        "NDK_APPLICATION_MK=$dst\Application.mk" "NDK_OUT=$dst\obj" "NDK_LIBS_OUT=$dst\libs" "REV_ID=1.1.0"
     if ($LASTEXITCODE -ne 0) { throw 'ndk-build failed' }
 } finally {
     Pop-Location
