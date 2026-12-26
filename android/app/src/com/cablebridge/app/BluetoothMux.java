@@ -1,6 +1,7 @@
 package com.cablebridge.app;
 
 import android.bluetooth.BluetoothSocket;
+import android.os.Process;
 import android.os.SystemClock;
 import android.util.Log;
 
@@ -10,13 +11,12 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.Socket;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.LinkedBlockingDeque;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
@@ -34,6 +34,12 @@ import java.util.concurrent.atomic.AtomicInteger;
  * after it has written the received bytes to its local socket. The link reader therefore
  * never blocks on a slow stream, so one stalled connection cannot trip the keepalive
  * watchdog or hold up other streams.
+ * <p>
+ * Scheduling: RFCOMM is a slow half-duplex pipe, so a deep FIFO would make game packets
+ * and keepalive frames wait behind bulk data (freezes, false watchdog timeouts). The
+ * writer sends tiny batches and picks frames by class: control frames first (PING/PONG/
+ * WINDOW/OPEN), then small interactive DATA frames from every stream in turn, and only
+ * then bulk DATA in round-robin order, at most one chunk per stream per turn.
  */
 final class BluetoothMux {
     static final byte FRAME_OPEN = 1;
@@ -44,28 +50,47 @@ final class BluetoothMux {
     static final byte FRAME_WINDOW = 6;
 
     private static final String TAG = "CableBridge";
+    private static final int FRAME_HEADER = 9;
     private static final int MAX_PAYLOAD = 64 * 1024;
-    private static final int CHUNK = 8 * 1024;
+    /** Payload per DATA frame. Smaller chunks bound how long interactive frames wait. */
+    private static final int CHUNK = 2 * 1024;
+    /** DATA frames up to this size are interactive and bypass the bulk backlog. */
+    private static final int SMALL_FRAME_BYTES = 1024;
     /** Initial per-stream, per-direction send allowance; kept in sync with BluetoothLink.cs. */
-    private static final int STREAM_WINDOW = 512 * 1024;
-    // A sender can have at most STREAM_WINDOW / CHUNK chunks in flight, so the queue never fills.
+    private static final int STREAM_WINDOW = 64 * 1024;
+    /** Aggregate credit before a WINDOW frame is sent; kept in sync with BluetoothLink.cs. */
+    private static final int WINDOW_UPDATE_THRESHOLD = 8 * 1024;
+    // Bounds the per-stream queues; with the 64 KB window and 2 KB chunks only ~32 data
+    // frames can be in flight, so a full queue means the peer ignored the window.
     private static final int STREAM_QUEUE = 128;
-    private static final int LINK_QUEUE = 1024;
-    private static final int TX_BATCH = 128 * 1024;
-    private static final long PING_INTERVAL_MS = 5000;
+    /**
+     * Upper bound of one RFCOMM write (unless a single frame is larger). Kept as small as
+     * one DATA chunk, so an interactive packet waits at most one chunk transmission.
+     */
+    private static final int TX_BATCH = 2 * 1024;
+    private static final int CONTROL_SOFT_LIMIT = 256;
+    private static final int CONTROL_HARD_LIMIT = 8192;
+    private static final long PING_INTERVAL_MS = 1000;
     private static final long RX_TIMEOUT_MS = 15000;
+
+    /** Distinct reference queued into Stream.toLocal after all DATA to signal a peer CLOSE. */
+    private static final byte[] EOF_MARKER = new byte[0];
 
     private final BluetoothSocket socket;
     private final InputStream in;
     private final OutputStream out;
     private final AtomicInteger nextId = new AtomicInteger(1);
     private final ConcurrentHashMap<Integer, Stream> streams = new ConcurrentHashMap<Integer, Stream>();
-    private final LinkedBlockingDeque<Frame> outgoing = new LinkedBlockingDeque<Frame>(LINK_QUEUE);
     private final CountDownLatch closedLatch = new CountDownLatch(1);
     private final Thread reader;
     private final Thread writer;
     private final Thread pinger;
     private final Thread watchdog;
+
+    // Scheduler state, guarded by schedLock.
+    private final Object schedLock = new Object();
+    private final ArrayDeque<Frame> control = new ArrayDeque<Frame>();
+    private final ArrayDeque<Stream> ready = new ArrayDeque<Stream>();
 
     private volatile boolean closed;
     private volatile long lastRx;
@@ -80,12 +105,14 @@ final class BluetoothMux {
         reader = new Thread(new Runnable() {
             @Override
             public void run() {
+                boostThread();
                 readerLoop();
             }
         }, "cb-bt-rx");
         writer = new Thread(new Runnable() {
             @Override
             public void run() {
+                boostThread();
                 writerLoop();
             }
         }, "cb-bt-tx");
@@ -109,6 +136,18 @@ final class BluetoothMux {
         writer.start();
         pinger.start();
         watchdog.start();
+    }
+
+    /**
+     * Raises the priority of the link threads so a busy phone (game, background app,
+     * GC) does not add scheduling jitter to game packets. THREAD_PRIORITY_URGENT_DISPLAY
+     * is -8: well above normal apps, below audio.
+     */
+    private static void boostThread() {
+        try {
+            Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_DISPLAY);
+        } catch (Throwable ignored) {
+        }
     }
 
     boolean isClosed() {
@@ -136,15 +175,19 @@ final class BluetoothMux {
             closed = true;
             closeReason = reason == null ? "" : reason;
         }
+        synchronized (schedLock) {
+            control.clear();
+            ready.clear();
+            schedLock.notifyAll();
+        }
         try {
             socket.close();
         } catch (Throwable ignored) {
         }
         for (Stream s : new ArrayList<Stream>(streams.values())) {
-            s.closeLocal();
+            s.abortNow();
         }
         streams.clear();
-        outgoing.clear();
         reader.interrupt();
         writer.interrupt();
         pinger.interrupt();
@@ -175,11 +218,11 @@ final class BluetoothMux {
         }
         Stream previous = streams.put(id, stream);
         if (previous != null) {
-            previous.closeLocal();
+            previous.abortNow();
         }
         if (closed) {
             streams.remove(id, stream);
-            stream.closeLocal();
+            stream.abortNow();
             return;
         }
         enqueueControl(FRAME_OPEN, id, null);
@@ -201,65 +244,164 @@ final class BluetoothMux {
     }
 
     /**
-     * Queues a frame, waiting for room in the outgoing link queue (backpressure), and
-     * returns false only when the link has been closed.
+     * Adds a control frame without ever blocking the caller (link reader or accept
+     * thread). PING/PONG are droppable under extreme backlog; OPEN/CLOSE are not, but
+     * are capped so a stalled link cannot grow the queue without bound.
      */
-    private boolean enqueueBlocking(Frame frame) {
-        while (!closed) {
-            try {
-                if (outgoing.offer(frame, 200, TimeUnit.MILLISECONDS)) {
-                    return true;
-                }
-            } catch (InterruptedException e) {
+    private boolean sendControl(Frame frame, boolean droppable) {
+        synchronized (schedLock) {
+            if (closed) {
                 return false;
             }
+            if (droppable && control.size() >= CONTROL_SOFT_LIMIT) {
+                return false;
+            }
+            if (control.size() >= CONTROL_HARD_LIMIT) {
+                return false;
+            }
+            control.addLast(frame);
+            schedLock.notifyAll();
+            return true;
         }
-        return false;
     }
 
-    /** Stream data: waits for room instead of dropping bytes when Bluetooth is busy. */
-    private boolean sendData(int id, byte[] data) {
-        return enqueueBlocking(new Frame(FRAME_DATA, id, data));
+    /** Control frame from a stream thread that must not be lost (WINDOW credit). */
+    private boolean sendControlReliable(Frame frame) {
+        synchronized (schedLock) {
+            while (!closed && control.size() >= CONTROL_HARD_LIMIT) {
+                try {
+                    schedLock.wait(50);
+                } catch (InterruptedException e) {
+                    return false;
+                }
+            }
+            if (closed) {
+                return false;
+            }
+            control.addLast(frame);
+            schedLock.notifyAll();
+            return true;
+        }
+    }
+
+    private void enqueueControl(byte type, int id, byte[] data) {
+        boolean droppable = (type == FRAME_PING || type == FRAME_PONG);
+        sendControl(new Frame(type, id, data), droppable);
     }
 
     /** Returns stream credit to the PC after the bytes were written to the local socket. */
     private boolean sendWindowUpdate(int id, int credit) {
+        if (credit <= 0) {
+            return true;
+        }
         byte[] payload = new byte[4];
         putInt(payload, 0, credit);
-        return enqueueBlocking(new Frame(FRAME_WINDOW, id, payload));
+        return sendControlReliable(new Frame(FRAME_WINDOW, id, payload));
     }
 
-    private void enqueueControl(byte type, int id, byte[] data) {
-        if (closed) {
-            return;
+    /**
+     * Builds the next outgoing batch into {@code batch} and returns its length.
+     * Priority: control frames, then small interactive DATA from all streams (one frame
+     * each, round-robin), then bulk DATA (one frame per stream per turn). Never waits to
+     * fill a batch, so a lone game packet is written immediately.
+     */
+    private int takeBatch(byte[] batch) throws InterruptedException {
+        int total = 0;
+        int count = 0;
+        synchronized (schedLock) {
+            while (!closed && control.isEmpty() && ready.isEmpty()) {
+                schedLock.wait(100);
+            }
+            if (closed) {
+                return 0;
+            }
+
+            // 1. Control frames: keepalive, window updates, OPEN/CLOSE control.
+            while (!control.isEmpty()) {
+                Frame f = control.peekFirst();
+                int need = FRAME_HEADER + (f.data == null ? 0 : f.data.length);
+                if (count > 0 && total + need > TX_BATCH) {
+                    break;
+                }
+                control.pollFirst();
+                total = writeFrame(batch, total, f);
+                count++;
+                if (total >= TX_BATCH) {
+                    return total;
+                }
+            }
+
+            // 2. Small interactive DATA: bypass the bulk backlog. Each stream is visited
+            // at most once here; streams with a bulk head are rotated to the tail.
+            int scan = ready.size();
+            for (int i = 0; i < scan && !ready.isEmpty() && total < TX_BATCH; i++) {
+                Stream s = ready.pollFirst();
+                s.inReady = false;
+                Frame head = s.sendQueue.peekFirst();
+                if (head == null) {
+                    continue;
+                }
+                int need = FRAME_HEADER + (head.data == null ? 0 : head.data.length);
+                boolean small = head.type != FRAME_DATA
+                        || head.data == null || head.data.length <= SMALL_FRAME_BYTES;
+                if (!small) {
+                    s.inReady = true;
+                    ready.addLast(s);
+                    continue;
+                }
+                if (count > 0 && total + need > TX_BATCH) {
+                    s.inReady = true;
+                    ready.addLast(s);
+                    break;
+                }
+                s.sendQueue.pollFirst();
+                total = writeFrame(batch, total, head);
+                count++;
+                if (!s.sendQueue.isEmpty()) {
+                    s.inReady = true;
+                    ready.addLast(s);
+                }
+            }
+
+            // 3. Bulk DATA: round-robin, one frame per stream per turn.
+            while (total < TX_BATCH && !ready.isEmpty()) {
+                Stream s = ready.pollFirst();
+                s.inReady = false;
+                Frame head = s.sendQueue.peekFirst();
+                if (head == null) {
+                    continue;
+                }
+                int need = FRAME_HEADER + (head.data == null ? 0 : head.data.length);
+                if (count > 0 && total + need > TX_BATCH) {
+                    s.inReady = true;
+                    ready.addLast(s);
+                    break;
+                }
+                s.sendQueue.pollFirst();
+                total = writeFrame(batch, total, head);
+                count++;
+                if (!s.sendQueue.isEmpty()) {
+                    s.inReady = true;
+                    ready.addLast(s);
+                }
+            }
+
+            // Space was freed in per-stream queues: wake senders waiting for room.
+            schedLock.notifyAll();
+            return total;
         }
-        // Keepalive/close frames are best-effort and must never block the caller
-        // (reader thread or accept thread).
-        outgoing.offer(new Frame(type, id, data));
     }
 
     private void writerLoop() {
-        byte[] batch = new byte[TX_BATCH];
+        byte[] batch = new byte[Math.max(TX_BATCH, FRAME_HEADER + MAX_PAYLOAD)];
         try {
             while (!closed) {
-                Frame first = outgoing.take();
+                int pos = takeBatch(batch);
                 if (closed) {
                     break;
                 }
-                int pos = writeFrame(batch, 0, first);
-                int count = 1;
-                while (count < 128 && pos + 9 < batch.length) {
-                    Frame next = outgoing.poll();
-                    if (next == null) {
-                        break;
-                    }
-                    int len = next.data == null ? 0 : next.data.length;
-                    if (pos + 9 + len > batch.length) {
-                        outgoing.offerFirst(next);
-                        break;
-                    }
-                    pos = writeFrame(batch, pos, next);
-                    count++;
+                if (pos == 0) {
+                    continue;
                 }
                 out.write(batch, 0, pos);
                 out.flush();
@@ -282,9 +424,9 @@ final class BluetoothMux {
         putInt(batch, pos + 1, f.id);
         putInt(batch, pos + 5, len);
         if (len > 0) {
-            System.arraycopy(f.data, 0, batch, pos + 9, len);
+            System.arraycopy(f.data, 0, batch, pos + FRAME_HEADER, len);
         }
-        return pos + 9 + len;
+        return pos + FRAME_HEADER + len;
     }
 
     private static void putInt(byte[] b, int off, int v) {
@@ -300,7 +442,7 @@ final class BluetoothMux {
     }
 
     private void readerLoop() {
-        DataInputStream dis = new DataInputStream(new BufferedInputStream(in, TX_BATCH));
+        DataInputStream dis = new DataInputStream(new BufferedInputStream(in, 16 * 1024));
         try {
             while (!closed) {
                 int type = dis.read();
@@ -357,7 +499,8 @@ final class BluetoothMux {
             case FRAME_CLOSE: {
                 Stream s = streams.remove(id);
                 if (s != null) {
-                    s.closeLocal();
+                    // The PC sends CLOSE after its last DATA: drain what is queued, then close.
+                    s.peerClosed();
                 }
                 break;
             }
@@ -375,6 +518,8 @@ final class BluetoothMux {
         try {
             while (!closed) {
                 Thread.sleep(PING_INTERVAL_MS);
+                // A 1 s keepalive keeps the Bluetooth link out of low-power sniff mode and
+                // doubles as an early dead-link detector.
                 enqueueControl(FRAME_PING, 0, null);
             }
         } catch (InterruptedException ignored) {
@@ -409,10 +554,17 @@ final class BluetoothMux {
         final Socket local;
         final OutputStream localOut;
         final InputStream localIn;
+        // Incoming frames -> local socket. EOF_MARKER is queued after the last DATA on a peer CLOSE.
         final BlockingQueue<byte[]> toLocal = new ArrayBlockingQueue<byte[]>(STREAM_QUEUE);
+        // Outgoing local socket -> link, guarded by schedLock. CLOSE is appended after DATA.
+        final ArrayDeque<Frame> sendQueue = new ArrayDeque<Frame>();
+        boolean inReady;
         final Object sendLock = new Object();
         int sendAllowance = STREAM_WINDOW;
-        volatile boolean streamClosed;
+        /** No more local -> link data is accepted (local EOF/error, peer CLOSE or abort). */
+        volatile boolean sendingClosed;
+        /** Stream is torn down now: writer thread drops toLocal and closes the local socket. */
+        volatile boolean aborted;
         Thread rxThread;
         Thread txThread;
 
@@ -428,12 +580,14 @@ final class BluetoothMux {
             rxThread = new Thread(new Runnable() {
                 @Override
                 public void run() {
+                    boostThread();
                     readLocal();
                 }
             }, "cb-bt-s" + id + "rx");
             txThread = new Thread(new Runnable() {
                 @Override
                 public void run() {
+                    boostThread();
                     writeLocal();
                 }
             }, "cb-bt-s" + id + "tx");
@@ -449,7 +603,7 @@ final class BluetoothMux {
                 return;
             }
             synchronized (sendLock) {
-                if (streamClosed || closed) {
+                if (sendingClosed || closed) {
                     return;
                 }
                 long next = (long) sendAllowance + credit;
@@ -461,14 +615,14 @@ final class BluetoothMux {
         /** Waits until the PC has granted window for at least one byte; 0 means the stream is closed. */
         private int awaitAllowance() {
             synchronized (sendLock) {
-                while (sendAllowance <= 0 && !streamClosed && !closed) {
+                while (sendAllowance <= 0 && !sendingClosed && !closed) {
                     try {
                         sendLock.wait(200);
                     } catch (InterruptedException e) {
                         return 0;
                     }
                 }
-                if (streamClosed || closed) {
+                if (sendingClosed || closed) {
                     return 0;
                 }
                 return sendAllowance;
@@ -481,11 +635,38 @@ final class BluetoothMux {
             }
         }
 
+        private void markReadyLocked() {
+            if (!inReady) {
+                inReady = true;
+                ready.addLast(this);
+            }
+            schedLock.notifyAll();
+        }
+
+        /** Appends a DATA frame to this stream's outgoing queue; waits only if the queue is full. */
+        boolean send(byte[] data) {
+            synchronized (schedLock) {
+                while (sendQueue.size() >= STREAM_QUEUE && !sendingClosed && !aborted && !closed) {
+                    try {
+                        schedLock.wait(200);
+                    } catch (InterruptedException e) {
+                        return false;
+                    }
+                }
+                if (sendingClosed || aborted || closed) {
+                    return false;
+                }
+                sendQueue.addLast(new Frame(FRAME_DATA, id, data));
+                markReadyLocked();
+                return true;
+            }
+        }
+
         /** Local socket -> link. */
         private void readLocal() {
             byte[] buf = new byte[CHUNK];
             try {
-                while (!streamClosed && !closed) {
+                while (!sendingClosed && !aborted && !closed) {
                     int allowed = awaitAllowance();
                     if (allowed <= 0) {
                         break;
@@ -497,71 +678,134 @@ final class BluetoothMux {
                     consumeAllowance(n);
                     byte[] data = new byte[n];
                     System.arraycopy(buf, 0, data, 0, n);
-                    if (!sendData(id, data)) {
+                    if (!send(data)) {
                         break;
                     }
                 }
             } catch (IOException ignored) {
             }
-            boolean announce = !streamClosed && !closed;
-            if (streams.remove(id, this)) {
-                streamClosed = true;
-                if (announce) {
-                    enqueueControl(FRAME_CLOSE, id, null);
-                }
-                closeLocal();
-                // The writer thread was blocked on take(): wake it up after closeLocal()
-                // so it can observe streamClosed and exit.
-                txThread.interrupt();
+            if (!sendingClosed && !closed) {
+                // Local side closed its direction: deliver queued DATA first, then CLOSE.
+                terminate(true, false);
             }
         }
 
         /** Link -> local socket. */
         private void writeLocal() {
+            int pendingCredit = 0;
             try {
-                while (!streamClosed && !closed) {
+                while (!aborted && !closed) {
                     byte[] data = toLocal.take();
-                    if (streamClosed || closed) {
+                    if (aborted || closed) {
+                        break;
+                    }
+                    if (data == EOF_MARKER) {
                         break;
                     }
                     localOut.write(data);
                     localOut.flush();
-                    // The bytes are consumed: let the PC send more on this stream.
-                    if (!sendWindowUpdate(id, data.length)) {
-                        break;
+                    if (!sendingClosed) {
+                        // The bytes are consumed: let the PC send more on this stream.
+                        // Small packets (games, DNS) flush their credit at once; bulk
+                        // transfers aggregate credit to avoid a WINDOW frame per chunk.
+                        pendingCredit += data.length;
+                        if (pendingCredit >= WINDOW_UPDATE_THRESHOLD || toLocal.isEmpty()) {
+                            if (!sendWindowUpdate(id, pendingCredit)) {
+                                break;
+                            }
+                            pendingCredit = 0;
+                        }
                     }
                 }
             } catch (InterruptedException ignored) {
             } catch (IOException e) {
                 // Local socket is gone: tell the PC to drop the stream.
-                if (!streamClosed && !closed && streams.remove(id, this)) {
-                    streamClosed = true;
-                    enqueueControl(FRAME_CLOSE, id, null);
-                    closeLocal();
-                }
-            }
-        }
-
-        void enqueue(byte[] data) {
-            if (streamClosed || closed) {
+                terminate(true, true);
                 return;
             }
-            if (!toLocal.offer(data)) {
-                // The PC ignored the flow-control window. Drop this stream, keep the link.
-                if (streams.remove(id, this)) {
-                    streamClosed = true;
-                    enqueueControl(FRAME_CLOSE, id, null);
-                    closeLocal();
-                }
+            // Either the PC closed the stream after its last DATA (EOF_MARKER) or the link is stopping.
+            if (!closed) {
+                aborted = true;
+                toLocal.clear();
+                closeLocalSocket();
             }
         }
 
-        void closeLocal() {
-            streamClosed = true;
+        /** Called on the link reader thread when CLOSE arrives from the PC. */
+        void peerClosed() {
+            synchronized (schedLock) {
+                if (sendingClosed) {
+                    return;
+                }
+                sendingClosed = true;
+                sendQueue.clear();
+                schedLock.notifyAll();
+            }
+            streams.remove(id, this);
+            if (!toLocal.offer(EOF_MARKER)) {
+                // Extreme backlog: drop the stream rather than stalling the reader.
+                aborted = true;
+                toLocal.clear();
+                closeLocalSocket();
+            }
+        }
+
+        /**
+         * Local EOF or error: queue CLOSE (optionally after the DATA already queued), then
+         * tear the local socket down. If the peer already closed the stream, this is a no-op.
+         */
+        void terminate(boolean announce, boolean discardQueue) {
+            synchronized (schedLock) {
+                if (sendingClosed) {
+                    return;
+                }
+                sendingClosed = true;
+                if (discardQueue) {
+                    sendQueue.clear();
+                }
+                if (announce && !closed) {
+                    sendQueue.addLast(new Frame(FRAME_CLOSE, id, null));
+                    markReadyLocked();
+                }
+                schedLock.notifyAll();
+            }
+            aborted = true;
+            streams.remove(id, this);
             toLocal.clear();
             synchronized (sendLock) {
                 sendLock.notifyAll();
             }
+            closeLocalSocket();
+        }
+
+        /** Unconditional teardown (link closing or overflow): no CLOSE is sent. */
+        void abortNow() {
+            synchronized (schedLock) {
+                sendingClosed = true;
+                sendQueue.clear();
+                schedLock.notifyAll();
+            }
+            aborted = true;
+            streams.remove(id, this);
+            toLocal.clear();
+            synchronized (sendLock) {
+                sendLock.notifyAll();
+            }
+            closeLocalSocket();
+        }
+
+        /** Called on the link reader thread when DATA arrives from the PC. */
+        void enqueue(byte[] data) {
+            if (sendingClosed || aborted || closed) {
+                return;
+            }
+            if (!toLocal.offer(data)) {
+                // The PC ignored the flow-control window. Drop this stream, keep the link.
+                terminate(true, true);
+            }
+        }
+
+        void closeLocalSocket() {
             try {
                 local.close();
             } catch (Throwable ignored) {
@@ -569,7 +813,7 @@ final class BluetoothMux {
             if (rxThread != null) {
                 rxThread.interrupt();
             }
-            if (txThread != null) {
+            if (txThread != null && txThread != Thread.currentThread()) {
                 txThread.interrupt();
             }
         }
