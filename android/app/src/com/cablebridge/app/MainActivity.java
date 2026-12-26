@@ -362,6 +362,7 @@ public class MainActivity extends Activity implements MainView.Listener {
             }
         } catch (Throwable t) {
             Log.e(TAG, "prepare VPN", t);
+            pendingConnect = false;
             showDialog("Не удалось запросить VPN-разрешение", String.valueOf(t.getMessage()));
         }
     }

@@ -127,6 +127,9 @@ internal sealed class BluetoothLink : IDisposable
                 int pos = 0;
                 foreach (var frame in frames) WriteFrame(batch, ref pos, frame);
                 await _tx.WriteAsync(batch.AsMemory(0, pos), ct).ConfigureAwait(false);
+                // WinRT RFCOMM output keeps small writes buffered until flushed; without this
+                // the phone never sees keepalive frames or replies and drops the link by timeout.
+                await _tx.FlushAsync(ct).ConfigureAwait(false);
             }
         }
         catch (OperationCanceledException) { }

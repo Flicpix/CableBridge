@@ -77,6 +77,8 @@ public class TunnelService extends VpnService {
     private volatile BluetoothSocket btSocket;
     private volatile BluetoothMux btMux;
     private volatile ServerSocket localSocks;
+    /** Port the native core dials for SOCKS5: SOCKS_PORT for USB, an ephemeral loopback port for Bluetooth. */
+    private volatile int socksPort = SOCKS_PORT;
     private Thread btThread;
 
     private final Runnable statsTick = new Runnable() {
@@ -223,6 +225,7 @@ public class TunnelService extends VpnService {
             Log.w(TAG, "pre-start cleanup failed", t);
         }
 
+        socksPort = SOCKS_PORT;
         if (bluetooth) {
             startBluetoothTransport();
         } else {
@@ -435,13 +438,14 @@ public class TunnelService extends VpnService {
                 if (stopped) {
                     return;
                 }
-                final String reason = mux.getCloseReason();
+                final String reason = friendlyLinkReason(mux.getCloseReason());
+                Log.i(TAG, "Bluetooth: link closed (" + mux.getCloseReason() + ")");
                 handler.post(new Runnable() {
                     @Override
                     public void run() {
                         if (!stopped) {
                             shutdown("Соединение с ПК по Bluetooth потеряно"
-                                    + (reason == null || reason.isEmpty() ? "" : " (" + reason + ")"));
+                                    + (reason.isEmpty() ? "" : " (" + reason + ")"));
                         }
                     }
                 });
@@ -497,13 +501,34 @@ public class TunnelService extends VpnService {
         }
     }
 
+    /** Shorts a multiplexer close reason for the UI, hiding raw Java exception texts. */
+    private static String friendlyLinkReason(String reason) {
+        if (reason == null || reason.isEmpty()) {
+            return "";
+        }
+        if (reason.contains("таймаут")) {
+            return "нет связи";
+        }
+        if (reason.contains("socket closed") || reason.contains("закрыл") || reason.contains("остановлено")) {
+            return "связь прервана";
+        }
+        if (reason.contains("ошибка")) {
+            return "ошибка связи";
+        }
+        return reason;
+    }
+
     /** Binds the local SOCKS5 port that the VPN core connects to and relays it over the mux. */
     private boolean startLocalSocks(final BluetoothMux mux) {
         try {
             ServerSocket ss = new ServerSocket();
             ss.setReuseAddress(true);
-            ss.bind(new InetSocketAddress(InetAddress.getByAddress(new byte[]{127, 0, 0, 1}), SOCKS_PORT), 64);
+            // Port 0: the ephemeral loopback port never collides with "adb reverse tcp:38271"
+            // (which keeps 127.0.0.1:38271 busy on the phone while USB is connected).
+            ss.bind(new InetSocketAddress(InetAddress.getByAddress(new byte[]{127, 0, 0, 1}), 0), 64);
+            socksPort = ss.getLocalPort();
             localSocks = ss;
+            Log.i(TAG, "Bluetooth: local SOCKS5 listener on 127.0.0.1:" + socksPort);
             Thread t = new Thread(new Runnable() {
                 @Override
                 public void run() {
@@ -588,7 +613,7 @@ public class TunnelService extends VpnService {
         sb.append("  ipv6: '").append(VPN_ADDRESS6).append("'\n");
         sb.append("  icmp: reply\n\n");
         sb.append("socks5:\n");
-        sb.append("  port: ").append(SOCKS_PORT).append('\n');
+        sb.append("  port: ").append(socksPort).append('\n');
         sb.append("  address: 127.0.0.1\n");
         sb.append("  udp: 'tcp'\n\n");
         sb.append("misc:\n");
